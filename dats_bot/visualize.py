@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
+
+from .guides import guide_path, update_order
+from .models import position_of
 
 
 _ASSETS = Path(__file__).with_name("viewer")
@@ -28,11 +33,13 @@ def read_frames(path: Path, offset: int) -> tuple[bytes, int, bool]:
     return data[:boundary], start + boundary, reset
 
 
-def serve(record: Path, port: int = 8765, open_browser: bool = True) -> None:
+def serve(record: Path, port: int = 8765, open_browser: bool = True, control: bool = False) -> None:
     assets = {
         "/": (_ASSETS.joinpath("index.html").read_bytes(), "text/html; charset=utf-8"),
         "/viewer.js": (_ASSETS.joinpath("viewer.js").read_bytes(), "text/javascript; charset=utf-8"),
     }
+    origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+    order_lock = Lock()
 
     class ViewerHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -58,13 +65,50 @@ def serve(record: Path, port: int = 8765, open_browser: bool = True) -> None:
                     return
                 self.send_data(
                     data, "application/x-ndjson; charset=utf-8",
-                    {"X-Log-Offset": str(next_offset), "X-Log-Reset": str(int(reset))},
+                    {
+                        "X-Log-Offset": str(next_offset), "X-Log-Reset": str(int(reset)),
+                        "X-Waypoint-Control": str(int(control)),
+                    },
                 )
             else:
                 self.send_error(404)
 
-        def send_data(self, data: bytes, kind: str, headers: dict | None = None) -> None:
-            self.send_response(200)
+        def do_POST(self) -> None:
+            if self.path != "/guide" or not control:
+                self.send_error(404)
+                return
+            origin = self.headers.get("Origin")
+            if origin not in origins or origin != "http://" + self.headers.get("Host", ""):
+                self.send_error(403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 2048 or self.headers.get_content_type() != "application/json":
+                    raise ValueError
+                order = json.loads(self.rfile.read(length))
+                round_id, mouse_id, turn = order["roundId"], order["mouseId"], order["turnNo"]
+                raw_point = order["position"]
+                point = position_of(raw_point)
+                if (
+                    not isinstance(round_id, str) or not 0 < len(round_id) <= 128
+                    or not isinstance(mouse_id, str) or not 0 < len(mouse_id) <= 128
+                    or type(turn) is not int or turn < 0
+                    or (raw_point is not None and (point is None or min(point) < 0))
+                ):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError):
+                self.send_error(400)
+                return
+            try:
+                with order_lock:
+                    update_order(guide_path(record), round_id, mouse_id, turn, point)
+            except OSError:
+                self.send_error(503)
+                return
+            self.send_data(b"", "application/json", status=202)
+
+        def send_data(self, data: bytes, kind: str, headers: dict | None = None, status: int = 200) -> None:
+            self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")

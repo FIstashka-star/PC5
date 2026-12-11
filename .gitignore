@@ -2,5 +2,7 @@ token.txt
 .env
 *.log
 *.jsonl
+*.orders.json
+*.orders-*.tmp
 __pycache__/
 .venv/

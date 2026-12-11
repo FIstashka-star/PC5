@@ -20,6 +20,9 @@ let playing = null;
 let selected = null;
 let drag = null;
 let queued = false;
+let controlEnabled = false;
+let choosing = false;
+let guideMessage = "";
 
 const position = (item) => Array.isArray(item) ? item : item?.position;
 const pointKey = (point) => point[0] + "," + point[1];
@@ -129,6 +132,9 @@ function draw() {
   for (const item of arena.cheese || []) mark(position(item), color("--cheese"), "square");
   for (const item of arena.bags || []) mark(position(item), color("--bag"), "square", true);
   for (const item of arena.traps || []) mark(position(item), "#fb986b", "circle", item.active === false);
+  for (const [id, point] of Object.entries(frame.guides || {})) {
+    if (!selected || selected === id) mark(point, color("--team"), "diamond", true);
+  }
 
   const mice = new Map((arena.mice || []).map((mouse) => [mouse.id, mouse]));
   if (byId("routes").checked) {
@@ -202,12 +208,17 @@ function display(index) {
     for (const id of ["mice", "events", "source", "outcome"]) byId(id).replaceChildren();
     byId("turn").textContent = "Ход —";
     byId("alive").textContent = byId("coins").textContent = "—";
+    updateGuide();
     scheduleDraw();
     return;
   }
   rebuild(readings.frame);
   const {arena} = frame;
   const mice = arena.mice || [];
+  if (selected !== null && !mice.some((mouse) => mouse.id === selected)) {
+    selected = null;
+    choosing = false;
+  }
   byId("source").textContent = "Раунд " + arena.roundId;
   byId("turn").textContent = "Ход " + arena.turnNo;
   byId("alive").textContent = mice.length;
@@ -224,9 +235,12 @@ function display(index) {
     button.setAttribute("aria-pressed", String(mouse.id === selected));
     button.addEventListener("click", () => {
       selected = selected === mouse.id ? null : mouse.id;
+      choosing = false;
+      guideMessage = "";
       for (const sibling of mouseList.querySelectorAll("button")) {
         sibling.setAttribute("aria-pressed", String(button === sibling && selected !== null));
       }
+      updateGuide();
       scheduleDraw();
     });
     const detail = element("div", "");
@@ -241,6 +255,10 @@ function display(index) {
 
   const eventList = byId("events");
   eventList.replaceChildren();
+  for (const mouse of frame.evacuated || []) {
+    const label = mouseNumbers.get(mouse.mouseId) || "—";
+    eventList.append(element("li", "Мышь " + label + " · эвакуация · " + mouse.coins + " мон."));
+  }
   if (frame.payload?.recall) eventList.append(element("li", "Запрошен отзыв отряда"));
   for (const move of arena.moves || []) {
     if (!move.reason && move.alive !== false) continue;
@@ -250,8 +268,70 @@ function display(index) {
     eventList.append(element("li", "Мышь " + label + " · " + reason + steps));
   }
   if (!eventList.children.length) eventList.append(element("li", "Событий движения нет", "empty"));
+  updateGuide();
   scheduleDraw();
 }
+
+function canGuide(frame) {
+  return controlEnabled && follow && frame?.control &&
+    Date.now() / 1000 - frame.recordedAt < 12 &&
+    frame.arena.mice?.some((mouse) => mouse.id === selected);
+}
+
+function updateGuide() {
+  const frame = frames[readings.frame];
+  const ready = canGuide(frame);
+  byId("guide-panel").hidden = !controlEnabled;
+  if (!ready) choosing = false;
+  canvas.classList.toggle("choosing", choosing);
+  byId("guide-pick").setAttribute("aria-pressed", String(choosing));
+  byId("guide-pick").disabled = byId("guide-clear").disabled = !ready;
+  byId("guide-center").disabled = !ready || !Array.isArray(frame?.arena.size);
+  const point = frame?.guides?.[selected];
+  let message = "Выбери мышь в списке на последнем ходу.";
+  if (controlEnabled && follow && frame && (!frame.control || Date.now() / 1000 - frame.recordedAt >= 12)) {
+    message = "Ожидаем свежую запись от бота с параметром --control.";
+  } else if (ready && choosing) {
+    message = "Кликни по клетке на карте.";
+  } else if (ready) {
+    message = guideMessage || (point ? "Цель " + point.join(", ") : "Мышь движется автоматически.");
+  }
+  if (byId("guide-status").textContent !== message) byId("guide-status").textContent = message;
+}
+
+async function sendGuide(point) {
+  const frame = frames[readings.frame];
+  if (!canGuide(frame)) return;
+  choosing = false;
+  guideMessage = "";
+  updateGuide();
+  try {
+    const response = await fetch("/guide", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        roundId: frame.arena.roundId, turnNo: frame.arena.turnNo,
+        mouseId: selected, position: point,
+      }),
+    });
+    if (!response.ok) throw new Error();
+    guideMessage = point ? "Цель передана · " + point.join(", ") : "Включено автоматическое движение.";
+  } catch {
+    guideMessage = "Цель не передана. Проверь подключение к просмотру.";
+  }
+  updateGuide();
+}
+
+byId("guide-pick").addEventListener("click", () => {
+  if (!canGuide(frames[readings.frame])) return;
+  choosing = !choosing;
+  updateGuide();
+});
+byId("guide-center").addEventListener("click", () => {
+  const frame = frames[readings.frame];
+  if (frame?.arena.size) sendGuide(frame.knownExit || frame.arena.size.map((value) => Math.floor(value / 2)));
+});
+byId("guide-clear").addEventListener("click", () => sendGuide(null));
 
 function stopPlayback() {
   if (playing !== null) clearInterval(playing);
@@ -304,7 +384,7 @@ canvas.addEventListener("wheel", (event) => {
   zoom(event.deltaY < 0 ? 1.15 : 1 / 1.15);
 }, {passive: false});
 canvas.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || choosing) return;
   drag = {x: event.clientX - camera.x, y: event.clientY - camera.y};
   canvas.setPointerCapture(event.pointerId);
 });
@@ -315,12 +395,32 @@ canvas.addEventListener("pointermove", (event) => {
   scheduleDraw();
 });
 canvas.addEventListener("lostpointercapture", () => { drag = null; });
+canvas.addEventListener("click", (event) => {
+  const frame = frames[readings.frame];
+  if (!choosing || !canGuide(frame)) return;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  const { scale, x, y } = getView(frame, width, height);
+  const bounds = canvas.getBoundingClientRect();
+  const point = [
+    Math.floor((event.clientX - bounds.left - x) / scale),
+    Math.floor((event.clientY - bounds.top - y) / scale),
+  ];
+  if (point.some((axis, index) => axis < 0 || (frame.arena.size && axis >= frame.arena.size[index]))
+      || terrain.get(pointKey(point))?.wall) {
+    choosing = false;
+    guideMessage = "Выбери клетку прохода в границах карты.";
+    updateGuide();
+    return;
+  }
+  sendGuide(point);
+});
 new ResizeObserver(scheduleDraw).observe(canvas);
 
 async function poll() {
   try {
     const response = await fetch("/frames?from=" + readings.offset, {cache: "no-store"});
     if (!response.ok) throw new Error("Запись недоступна");
+    controlEnabled = response.headers.get("X-Waypoint-Control") === "1";
     let updated = false;
     if (response.headers.get("X-Log-Reset") === "1") {
       frames.length = 0;
@@ -342,6 +442,7 @@ async function poll() {
     }
     readings.offset = Number(response.headers.get("X-Log-Offset"));
     if (updated) display(follow ? frames.length - 1 : Math.max(0, readings.frame));
+    else updateGuide();
     const status = frames.length ? "Ходов в записи · " + frames.length : "Ожидание ходов в записи…";
     if (byId("status").textContent !== status) byId("status").textContent = status;
   } catch {

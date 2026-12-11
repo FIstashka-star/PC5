@@ -53,6 +53,7 @@
       touch-action: none; cursor: grab;
     }
     #map:active { cursor: grabbing; }
+    #map.choosing { cursor: crosshair; }
     #timeline { flex: 1 1 180px; min-width: 100px; accent-color: var(--team); }
     #turn { font: 13px ui-monospace, monospace; min-width: 91px; }
     .legend {
@@ -82,6 +83,8 @@
     #outcome { margin: 8px 0; font-size: 13px; }
     #status { margin-top: 9px; }
     .empty { color: var(--muted); font-size: 13px; }
+    .guide-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+    .guide-actions button { padding: 4px 8px; font-size: 12px; }
     @media (max-width: 830px) {
       main { padding-top: 16px; }
       .layout { grid-template-columns: 1fr; }
@@ -142,6 +145,15 @@
         <h2>Команды и события</h2>
         <p id="outcome" class="hint"></p>
         <ul id="events" class="details"></ul>
+      </section>
+      <section id="guide-panel" class="surface summary" hidden>
+        <h2>Цель мыши</h2>
+        <div class="guide-actions">
+          <button id="guide-pick" type="button" aria-pressed="false">Указать клетку</button>
+          <button id="guide-center" type="button">К центру</button>
+          <button id="guide-clear" type="button">Авто</button>
+        </div>
+        <p id="guide-status" class="hint" role="status"></p>
       </section>
     </aside>
   </div>

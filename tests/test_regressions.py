@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +12,8 @@ from unittest.mock import patch
 
 from dats_bot.client import ApiError, GameClient, RateLimiter, TurnDeadline
 from dats_bot.config import load_config
-from dats_bot.main import RoundState, main, replay, run
+from dats_bot.guides import active_guides, update_order
+from dats_bot.main import RoundState, main, replay, restore_round, run
 from dats_bot.mapping import MapKnowledge
 from dats_bot.models import Arena
 from dats_bot.strategy import decide, should_recall
@@ -76,6 +78,30 @@ class TestStartup(unittest.TestCase):
 
 
 class TestSquad(unittest.TestCase):
+    def test_manual_waypoint_navigates_around_wall(self):
+        arena = arena_at(
+            cells=[[x, y] for x in range(10) for y in range(3)],
+            walls=[[2, 0]], mice=[{"id": "m", "position": [0, 0]}],
+        )
+        command, = decide(arena, knowledge_of(arena), guides={"m": (3, 0)})
+        self.assertEqual(command["path"][-1], (3, 0))
+        self.assertNotIn((2, 0), command["path"])
+
+    def test_loaded_mouse_stops_for_coin_en_route_to_center(self):
+        arena = arena_at(
+            size=[41, 5], coins=[[3, 0]],
+            mice=[{"id": "m", "position": [0, 0], "pocket": {"coins": 4}}],
+        )
+        command, = decide(arena, knowledge_of(arena))
+        self.assertEqual(command["path"][-1], (3, 0))
+
+    def test_injured_carrier_heals_before_probing_more_cells(self):
+        arena = arena_at(
+            exitPosition=[8, 0],
+            mice=[{"id": "m", "position": [0, 0], "hp": 50, "pocket": {"coins": 4, "cheese": 1}}],
+        )
+        self.assertEqual(decide(arena, knowledge_of(arena)), [{"id": "m", "heal": 1}])
+
     def test_map_size_guides_exploration_without_claiming_exact_exit(self):
         arena = arena_at(
             size=[41, 5], mice=[{"id": "m", "position": [10, 0], "pocket": {"coins": 2}}],
@@ -166,6 +192,18 @@ class TestSquad(unittest.TestCase):
         arena.turns_left = 4
         self.assertFalse(should_recall(arena, knowledge))
 
+    def test_stranded_single_coin_carrier_can_recall_early(self):
+        arena = arena_at(
+            90, turnsLeft=500, size=[401, 401],
+            mice=[{"id": "m", "position": [10, 0], "hp": 25, "pocket": {"coins": 1}}],
+        )
+        knowledge = knowledge_of(arena)
+        knowledge.spawn_turn = 15
+        knowledge.recent["m"].update({(11, 0): 57, (9, 0): 61})
+        self.assertTrue(should_recall(arena, knowledge))
+        arena.turns_left = 55
+        self.assertFalse(should_recall(arena, knowledge))
+
     def test_distant_spawn_samples_identify_centre(self):
         knowledge = MapKnowledge()
         for point in [(80, 10), (40, 50), (0, 10), (40, -30)]:
@@ -233,6 +271,16 @@ class TestTurns(unittest.TestCase):
         }]))
         self.assertEqual(state.knowledge.exit_position, (1, 0))
 
+    def test_surviving_mouse_missing_after_finishing_at_center_banked_cargo(self):
+        first = arena_at(size=[20, 2], mice=[{"id": "m", "position": [9, 0], "pocket": {"coins": 4}}])
+        state = RoundState(first)
+        state.observe(first)
+        state.accept({"mice": [{"id": "m", "path": [(10, 0)]}]})
+        state.observe(arena_at(11, mice=[], moves=[{
+            "mouseId": "m", "alive": True, "completed": True, "steps": 1, "position": [10, 0],
+        }]))
+        self.assertEqual(state.evacuated, [{"mouseId": "m", "position": (10, 0), "coins": 4}])
+
     def test_never_posts_twice_and_replay_reads_accepted_moves(self):
         first = arena_at(coins=[[3, 0]])
         second = arena_at(11, coins=[[3, 0]])
@@ -293,6 +341,33 @@ class TestVisualization(unittest.TestCase):
             data = b'{}\n'
             path.write_bytes(data)
             self.assertEqual(read_frames(path, 99), (data, len(data), True))
+
+    def test_round_bound_waypoint_is_ignored_once_reached(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "game.orders.json"
+            arena = arena_at(12, size=[21, 21])
+            update_order(path, arena.round_id, "m", 10, (4, 0))
+            self.assertEqual(active_guides(path, arena, {}), {"m": (4, 0)})
+            self.assertEqual(active_guides(path, arena, {"m": {(4, 0): 11}}), {})
+            update_order(path, "old-round", "m", 10, (4, 0))
+            self.assertEqual(active_guides(path, arena, {}), {})
+
+    def test_resume_rebuilds_an_accepted_path_and_ignores_unfinished_json_line(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "game.jsonl"
+            first = arena_at(10, cells=[[0, 0]])
+            next_turn = arena_at(11, cells=[[0, 0]], moves=[{
+                "mouseId": "m", "requested": 1, "steps": 0, "reason": "wall",
+            }])
+            rows = [
+                {"arena": first.raw, "payload": {"mice": [{"id": "m", "path": [[1, 0]]}]},
+                 "outcome": "принято"},
+                {"arena": next_turn.raw, "outcome": "ожидание"},
+            ]
+            path.write_text("\n".join(json.dumps(row) for row in rows) + "\n{", encoding="utf-8")
+            state = restore_round(path)
+            self.assertEqual(state.arena.turn_no, 11)
+            self.assertIn((1, 0), state.knowledge.walls)
 
 
 if __name__ == "__main__":

@@ -147,6 +147,35 @@ class MapKnowledge:
     def unknown(self, point: Point) -> bool:
         return point not in self.cells and point not in self.walls
 
+    def route_towards(
+        self, start: Point, destination: Point, blocked: set[Point], max_nodes: int = 3_000,
+    ) -> list[Point] | None:
+        """Find the goal or a reachable exploration frontier that approaches it."""
+        queue = deque([(start, 0)])
+        parents: dict[Point, Point | None] = {start: None}
+        best: tuple[float, Point] | None = None
+        initial_distance = distance(start, destination)
+        while queue and len(parents) < max_nodes:
+            point, steps = queue.popleft()
+            x, y = point
+            for dx, dy in NEIGHBORS:
+                nxt = (x + dx, y + dy)
+                if nxt in parents or nxt in blocked or nxt in self.walls or (point, nxt) in self.forbidden_edges:
+                    continue
+                parents[nxt] = point
+                if nxt == destination:
+                    return _unwind(parents, nxt)
+                if nxt in self.cells:
+                    queue.append((nxt, steps + 1))
+                    continue
+                remaining = distance(nxt, destination)
+                if remaining > initial_distance + 18:
+                    continue
+                key = (remaining * 1.85 + steps, nxt)
+                if best is None or key < best:
+                    best = key
+        return _unwind(parents, best[1]) if best else None
+
     def center_estimate(self) -> Point | None:
         """Центр лабиринта: середина известной области (уточняется по мере разведки)."""
         points = self.cells | self.walls
@@ -192,15 +221,19 @@ class MapKnowledge:
                 parent[nxt] = current
                 dist[nxt] = dist[current] + 1
                 if is_goal:
-                    path: list[Point] = []
-                    node: Point | None = nxt
-                    while node is not None and parent[node] is not None:
-                        path.append(node)
-                        node = parent[node]
-                    path.reverse()
-                    return path
+                    return _unwind(parent, nxt)
                 queue.append(nxt)
         return None
+
+
+def _unwind(parents: dict[Point, Point | None], destination: Point) -> list[Point]:
+    path: list[Point] = []
+    point = destination
+    while (previous := parents[point]) is not None:
+        path.append(point)
+        point = previous
+    path.reverse()
+    return path
 
 
 def _fit_circle(points: list[Point]) -> Point | None:

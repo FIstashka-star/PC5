@@ -30,19 +30,38 @@ class Option:
         return self.command is None or "path" not in self.command
 
 
-def decide(arena: Arena, kmap: MapKnowledge, aggression: float = 0.45) -> list[dict]:
+def decide(
+    arena: Arena, kmap: MapKnowledge, aggression: float = 0.45,
+    guides: dict[str, Point] | None = None,
+) -> list[dict]:
     sweep = ball_sweep(arena, kmap)
     active_traps = {
         point for point, turn in kmap.trap_ready.items() if turn <= arena.turn_no
     }
     exit_distances = kmap.exit_distances(arena.turn_no)
     occupied = {enemy.position for enemy in arena.enemies}
+    center = kmap.center_hint
+    scout = min(
+        arena.mice, key=lambda mouse: distance(mouse.position, center) + (100 - mouse.hp) * 0.2,
+        default=None,
+    ) if center is not None else None
     squad = []
     for mouse in arena.mice:
+        goal = guides.get(mouse.id) if guides else None
         threats = incoming_attacks(mouse, arena, kmap)
         options = _movement_options(
             mouse, arena, kmap, sweep, active_traps, exit_distances, occupied, threats
         )
+        destination = goal
+        if destination is None and (mouse is scout or mouse.coins):
+            destination = kmap.exit_position or center
+        if destination is not None and mouse.position != destination:
+            inward = _navigation_option(
+                mouse, destination, goal is not None, arena, kmap, sweep, active_traps,
+                occupied, _survival_cost(mouse, incoming_damage(mouse, threats)),
+            )
+            if inward is not None:
+                options.append(inward)
         options.extend(_tactical_options(mouse, arena, kmap, sweep, active_traps, threats, aggression))
         stationary = [option for option in options if option.stationary]
         moving = sorted(
@@ -58,8 +77,41 @@ def decide(arena: Arena, kmap: MapKnowledge, aggression: float = 0.45) -> list[d
     return _assign(squad)
 
 
+def _navigation_option(
+    mouse: Mouse, destination: Point, manual: bool, arena: Arena, kmap: MapKnowledge,
+    sweep: set[Point], active_traps: set[Point], occupied: set[Point], hit_risk: float,
+) -> Option | None:
+    if mouse.speed <= 0 or (not manual and destination in kmap.visited and destination != kmap.exit_position):
+        return None
+    path = kmap.route_towards(mouse.position, destination, sweep | active_traps)
+    if not path:
+        return None
+    route = tuple(path[:mouse.speed])
+    while route and route[-1] in occupied:
+        route = route[:-1]
+    if not route:
+        return None
+    score = 26.0 if manual else 9.2 + min(9, mouse.coins * 2.2)
+    if mouse.cheese and mouse.hp <= 50:
+        score -= 17
+    # Take coins along the route when a short stop makes the next turn more valuable.
+    cargo = mouse.coin_capacity - mouse.coins
+    if cargo and not manual:
+        for count, point in enumerate(route, 1):
+            if point in arena.coins and point not in occupied and point != kmap.exit_position:
+                return Option(
+                    point, score + min(cargo, arena.coins[point]) * 2
+                    - _route_risk(mouse, route[:count], arena, kmap, sweep, active_traps) - hit_risk,
+                    {"id": mouse.id, "path": list(route[:count])}, claim=point,
+                )
+    return Option(
+        route[-1], score - _route_risk(mouse, route, arena, kmap, sweep, active_traps) - hit_risk,
+        {"id": mouse.id, "path": list(route)},
+    )
+
+
 def should_recall(arena: Arena, kmap: MapKnowledge) -> bool:
-    if not 1 <= len(arena.mice) <= 3 or any(mouse.coins for mouse in arena.mice):
+    if not 1 <= len(arena.mice) <= 3:
         return False
     if arena.turns_left is not None and arena.turns_left < 35:
         return False
@@ -70,12 +122,37 @@ def should_recall(arena: Arena, kmap: MapKnowledge) -> bool:
     if any(mouse.hp > 45 or mouse.cheese for mouse in arena.mice):
         return False
     exit_distances = kmap.exit_distances(arena.turn_no)
+    if any(mouse.coins for mouse in arena.mice):
+        return (
+            len(arena.mice) == 1
+            and _stranded_carrier(arena.mice[0], arena, kmap, exit_distances)
+        )
     visible_coins = tuple(arena.coins)
     return all(
         exit_distances.get(mouse.position, 99) > mouse.speed * 3
         and all(distance(mouse.position, point) > mouse.speed * 2 for point in visible_coins)
         for mouse in arena.mice
     )
+
+
+def _stranded_carrier(
+    mouse: Mouse, arena: Arena, kmap: MapKnowledge, exit_distances: dict[Point, int],
+) -> bool:
+    center = kmap.exit_position or kmap.center_hint
+    if mouse.coins != 1 or mouse.hp > 30 or mouse.equipment.get("cap") or center is None:
+        return False
+    if arena.turns_left is None or arena.turns_left < 140:
+        return False
+    if distance(mouse.position, center) < 120 or exit_distances.get(mouse.position, 999) < mouse.speed * 25:
+        return False
+    for point, (last_seen, pile) in kmap.loot.items():
+        if arena.turn_no - last_seen <= 18 and distance(mouse.position, point) <= mouse.speed * 3:
+            if pile.get("cheese") or pile.get("cap") or pile.get("coins"):
+                return False
+    history = kmap.recent.get(mouse.id, {})
+    old = [distance(point, center) for point, turn in history.items() if 24 <= arena.turn_no - turn <= 60]
+    new = [distance(point, center) for point, turn in history.items() if arena.turn_no - turn < 24]
+    return bool(old and new and min(new) >= min(old) - 8)
 
 
 def _movement_options(
@@ -188,7 +265,10 @@ def _goal_value(
         value = (10 + 3.5 * coins) if coins else 0
         if cheese:
             value += 3 + min(6, (mouse.max_hp - mouse.hp) * 0.12) + (2 if mouse.cheese == 0 else 0)
-        equipment = {"boots": 9, "belt": 6, "armor": 5, "cap": 7}
+            if mouse.hp <= 50 and not mouse.cheese:
+                value += 11 + min(9, mouse.coins * 2)
+        cap_value = 7 + (7 + mouse.coins if mouse.hp <= 75 and not mouse.cheese else 0)
+        equipment = {"boots": 9, "belt": 6, "armor": 5, "cap": cap_value}
         value += max(
             (weight for kind, weight in equipment.items() if pile.get(kind) and not mouse.equipment.get(kind)),
             default=0,
@@ -278,8 +358,10 @@ def _tactical_options(
             if heal == 2 and (recovered <= 50 or initial_hp + 50 > later_damage):
                 break
             benefit = recovered * (0.155 + mouse.coins * 0.014)
-            if initial_hp <= 40:
-                benefit += 7
+            if initial_hp <= 50:
+                benefit += 13 + min(12, mouse.coins * 2)
+            elif initial_hp <= 75 and mouse.coins >= 3 and not capped:
+                benefit += 6 + mouse.coins
             health_after = initial_hp + recovered
             if later_damage >= health_after:
                 benefit -= _survival_cost(mouse, mouse.hp)
