@@ -95,6 +95,14 @@ class TestSquad(unittest.TestCase):
         command, = decide(arena, knowledge_of(arena))
         self.assertEqual(command["path"][-1], (3, 0))
 
+    def test_incomplete_cargo_stops_for_coins_before_portal(self):
+        arena = arena_at(
+            exitPosition=[8, 0], coins=[[6, 0], [7, 0]], turnsLeft=20,
+            mice=[{"id": "m", "position": [5, 0], "pocket": {"coins": 3}}],
+        )
+        command, = decide(arena, knowledge_of(arena))
+        self.assertEqual(command["path"][-1], (6, 0))
+
     def test_injured_carrier_heals_before_probing_more_cells(self):
         arena = arena_at(
             exitPosition=[8, 0],

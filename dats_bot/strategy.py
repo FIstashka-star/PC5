@@ -64,6 +64,7 @@ def decide(
             )
             if inward is not None:
                 options.append(inward)
+        options.extend(_coin_stops(mouse, options, arena, kmap, occupied, exit_distances))
         options.extend(_tactical_options(mouse, arena, kmap, sweep, active_traps, threats, aggression))
         stationary = [option for option in options if option.stationary]
         moving = sorted(
@@ -96,21 +97,41 @@ def _navigation_option(
     score = 26.0 if manual else 9.2 + min(9, mouse.coins * 2.2)
     if mouse.cheese and mouse.hp <= 50:
         score -= 17
-    # Take coins along the route when a short stop makes the next turn more valuable.
-    cargo = mouse.coin_capacity - mouse.coins
-    if cargo > 0 and not manual:
-        for count, point in enumerate(route, 1):
-            if point in arena.coins and point not in occupied and point != kmap.exit_position:
-                return Option(
-                    point, score + min(cargo, arena.coins[point]) * 2
-                    - _route_risk(mouse, route[:count], arena, kmap, sweep, active_traps) - hit_risk,
-                    {"id": mouse.id, "path": list(route[:count])}, claim=point,
-                )
     frontier = path[-1] if not manual and kmap.unknown(path[-1]) else None
     return Option(
         route[-1], score - _route_risk(mouse, route, arena, kmap, sweep, active_traps) - hit_risk,
         {"id": mouse.id, "path": list(route)}, claim=frontier,
     )
+
+
+def _coin_stops(
+    mouse: Mouse, options: list[Option], arena: Arena, kmap: MapKnowledge, occupied: set[Point],
+    exit_distances: dict[Point, int],
+) -> list[Option]:
+    """Make pickup stops explicit: the server only collects at the route endpoint."""
+    room = mouse.coin_capacity - mouse.coins
+    if room <= 0 or not arena.coins or (arena.turns_left is not None and arena.turns_left <= 2):
+        return []
+    stops: dict[Point, Option] = {}
+    for option in options:
+        path = option.command.get("path", ()) if option.command else ()
+        urgent = kmap.loot.get(option.end, (0, {}))[1]
+        if mouse.hp <= 50 and not mouse.cheese and (urgent.get("cheese") or urgent.get("cap")):
+            continue
+        for index, point in enumerate(path[:-1], 1):
+            return_steps = exit_distances.get(point)
+            if (
+                arena.turns_left is not None and return_steps is not None
+                and 1 + ceil(return_steps / mouse.speed) > arena.turns_left
+            ):
+                continue
+            if point not in occupied and point in arena.coins:
+                _put(stops, Option(
+                    point, option.score + 1.5 * min(room, arena.coins[point]),
+                    {"id": mouse.id, "path": path[:index]}, claim=point,
+                ))
+                break
+    return list(stops.values())
 
 
 def should_recall(arena: Arena, kmap: MapKnowledge) -> bool:
