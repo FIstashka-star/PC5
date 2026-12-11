@@ -41,10 +41,12 @@ def decide(
     exit_distances = kmap.exit_distances(arena.turn_no)
     occupied = {enemy.position for enemy in arena.enemies}
     center = kmap.center_hint
-    scout = min(
-        arena.mice, key=lambda mouse: distance(mouse.position, center) + (100 - mouse.hp) * 0.2,
-        default=None,
-    ) if center is not None else None
+    scouts: set[str] = set()
+    if center is not None:
+        ordered = sorted(
+            arena.mice, key=lambda mouse: distance(mouse.position, center) + (100 - mouse.hp) * 0.55,
+        )
+        scouts = {mouse.id for mouse in ordered[:2 if len(ordered) >= 4 else 1]}
     squad = []
     for mouse in arena.mice:
         goal = guides.get(mouse.id) if guides else None
@@ -53,7 +55,7 @@ def decide(
             mouse, arena, kmap, sweep, active_traps, exit_distances, occupied, threats
         )
         destination = goal
-        if destination is None and (mouse is scout or mouse.coins):
+        if destination is None and (mouse.id in scouts or mouse.coins):
             destination = kmap.exit_position or center
         if destination is not None and mouse.position != destination:
             inward = _navigation_option(
@@ -96,7 +98,7 @@ def _navigation_option(
         score -= 17
     # Take coins along the route when a short stop makes the next turn more valuable.
     cargo = mouse.coin_capacity - mouse.coins
-    if cargo and not manual:
+    if cargo > 0 and not manual:
         for count, point in enumerate(route, 1):
             if point in arena.coins and point not in occupied and point != kmap.exit_position:
                 return Option(
@@ -104,9 +106,10 @@ def _navigation_option(
                     - _route_risk(mouse, route[:count], arena, kmap, sweep, active_traps) - hit_risk,
                     {"id": mouse.id, "path": list(route[:count])}, claim=point,
                 )
+    frontier = path[-1] if not manual and kmap.unknown(path[-1]) else None
     return Option(
         route[-1], score - _route_risk(mouse, route, arena, kmap, sweep, active_traps) - hit_risk,
-        {"id": mouse.id, "path": list(route)},
+        {"id": mouse.id, "path": list(route)}, claim=frontier,
     )
 
 
@@ -264,17 +267,20 @@ def _goal_value(
         cheese = min(max(0, mouse.cheese_capacity - mouse.cheese), pile.get("cheese", 0))
         value = (10 + 3.5 * coins) if coins else 0
         if cheese:
-            value += 3 + min(6, (mouse.max_hp - mouse.hp) * 0.12) + (2 if mouse.cheese == 0 else 0)
+            value += 3 + min(6, (mouse.max_hp - mouse.hp) * 0.12) + (8 if mouse.cheese == 0 else 0)
             if mouse.hp <= 50 and not mouse.cheese:
                 value += 11 + min(9, mouse.coins * 2)
-        cap_value = 7 + (7 + mouse.coins if mouse.hp <= 75 and not mouse.cheese else 0)
+        cap_value = 12 + (7 + mouse.coins if mouse.hp <= 75 and not mouse.cheese else 0)
         equipment = {"boots": 9, "belt": 6, "armor": 5, "cap": cap_value}
         value += max(
             (weight for kind, weight in equipment.items() if pile.get(kind) and not mouse.equipment.get(kind)),
             default=0,
         )
         if pile.get("bag") and len(pile) == 1 and point not in kmap.visited:
-            value = max(value, 6 if space else 3.5)
+            bag_value = 6 + (3 if space else 0)
+            if not mouse.cheese and not mouse.equipment.get("cap"):
+                bag_value += 4 if mouse.hp <= 75 else 2
+            value = max(value, bag_value)
         confidence = max(0.35, 1 - (arena.turn_no - last_seen) / 55)
         if value:
             return value * confidence, point

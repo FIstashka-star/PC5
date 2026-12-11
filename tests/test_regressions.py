@@ -102,6 +102,22 @@ class TestSquad(unittest.TestCase):
         )
         self.assertEqual(decide(arena, knowledge_of(arena)), [{"id": "m", "heal": 1}])
 
+    def test_scout_stocks_cheese_before_entering_unexplored_area(self):
+        arena = arena_at(
+            size=[71, 71], cheese=[[4, 0]],
+            mice=[{"id": "m", "position": [5, 0], "hp": 100}],
+        )
+        command, = decide(arena, knowledge_of(arena))
+        self.assertEqual(command["path"][-1], (4, 0))
+
+    def test_unprotected_injured_mouse_checks_nearby_bag(self):
+        arena = arena_at(
+            size=[71, 71], bags=[{"position": [4, 0]}],
+            mice=[{"id": "m", "position": [5, 0], "hp": 45}],
+        )
+        command, = decide(arena, knowledge_of(arena))
+        self.assertEqual(command["path"][-1], (4, 0))
+
     def test_map_size_guides_exploration_without_claiming_exact_exit(self):
         arena = arena_at(
             size=[41, 5], mice=[{"id": "m", "position": [10, 0], "pocket": {"coins": 2}}],
