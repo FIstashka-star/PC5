@@ -17,6 +17,7 @@ from dats_bot.models import Arena
 from dats_bot.strategy import decide, should_recall
 from dats_bot.tactics import ball_sweep
 from dats_bot.validate import validate_move
+from dats_bot.visualize import read_frames
 
 
 def arena_at(turn=10, **changes) -> Arena:
@@ -272,6 +273,26 @@ class TestTurns(unittest.TestCase):
         with patch.object(client, "_request", return_value={"code": 2, "errors": ["bad path"]}):
             with self.assertRaises(ApiError):
                 client.move({})
+
+
+class TestVisualization(unittest.TestCase):
+    def test_reads_only_complete_rows_from_a_growing_record(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "game.jsonl"
+            first = '{"outcome":"принято"}\n'.encode()
+            second = b'{"arena":{"turnNo":11}}\n'
+            path.write_bytes(first + second[:-2])
+            self.assertEqual(read_frames(path, 0), (first, len(first), False))
+            with path.open("ab") as record:
+                record.write(second[-2:])
+            self.assertEqual(read_frames(path, len(first)), (second, len(first + second), False))
+
+    def test_restarts_at_zero_after_the_record_is_truncated(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "game.jsonl"
+            data = b'{}\n'
+            path.write_bytes(data)
+            self.assertEqual(read_frames(path, 99), (data, len(data), True))
 
 
 if __name__ == "__main__":

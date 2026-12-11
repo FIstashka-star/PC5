@@ -17,6 +17,7 @@ from .mapping import MapKnowledge
 from .models import Arena, Point, position_of
 from .strategy import decide, should_recall
 from .validate import validate_move
+from .visualize import serve
 
 
 def log(message: str) -> None:
@@ -325,6 +326,13 @@ def _positive(value: str) -> int:
     return amount
 
 
+def _port(value: str) -> int:
+    amount = int(value)
+    if not 1 <= amount <= 65535:
+        raise argparse.ArgumentTypeError("допустимы порты от 1 до 65535")
+    return amount
+
+
 def _exit_override(value: str) -> tuple[str, Point]:
     try:
         round_id, coords = value.split(":", 1)
@@ -352,6 +360,10 @@ def main(argv: list[str] | None = None) -> None:
     offline = commands.add_parser("replay", help="проверить планировщик по записи")
     offline.add_argument("record", type=Path)
     offline.add_argument("--aggression", type=_aggression, default=0.45)
+    viewer = commands.add_parser("visualize", help="показать карту и ходы по записи")
+    viewer.add_argument("record", type=Path, nargs="?", default=Path("training.jsonl"))
+    viewer.add_argument("--port", type=_port, default=8765)
+    viewer.add_argument("--no-browser", action="store_true", help="вывести адрес без открытия браузера")
     commands.add_parser("rounds", help="расписание раундов")
     commands.add_parser("logs", help="журнал команды")
     args = parser.parse_args(argv)
@@ -360,6 +372,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.command == "replay":
             with args.record.open(encoding="utf-8") as records:
                 replay(records, args.aggression)
+            return
+        if args.command == "visualize":
+            serve(args.record, args.port, open_browser=not args.no_browser)
             return
         client = make_client()
         if args.command == "rounds":
@@ -379,7 +394,7 @@ def main(argv: list[str] | None = None) -> None:
         else:
             run(client)
     except KeyboardInterrupt:
-        log("бот остановлен")
+        log("просмотр остановлен" if args.command == "visualize" else "бот остановлен")
     except (ApiError, OSError, ValueError) as error:
         raise SystemExit(str(error)) from None
     finally:

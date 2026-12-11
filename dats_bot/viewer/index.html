@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DatsEscape · Карта отряда</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+      --base: #101520;
+      --panel: #171f2d;
+      --board: #0b1019;
+      --border: #2b3a51;
+      --ink: #e7eefb;
+      --muted: #a7b6cc;
+      --team: #83f1ce;
+      --enemy: #ff8e9f;
+      --coin: #ffce75;
+      --cheese: #ffc09d;
+      --bag: #b7adfb;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--base); color: var(--ink); }
+    main { max-width: 1540px; margin: auto; padding: 28px clamp(14px, 3vw, 46px); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(24px, 3.2vw, 38px); line-height: 1.15; letter-spacing: -.035em; }
+    h2 { font-size: 15px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between;
+      gap: 14px; padding-bottom: 20px;
+    }
+    #source { color: var(--muted); font: 12px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(235px, 310px); gap: 16px; }
+    .surface { border: 1px solid var(--border); background: var(--panel); border-radius: 12px; }
+    .tools, .timeline {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px;
+    }
+    .tools { min-height: 57px; border-bottom: 1px solid var(--border); }
+    .timeline { border-top: 1px solid var(--border); }
+    button, select {
+      font: inherit; background: #222f42; color: var(--ink); border: 1px solid var(--border);
+      border-radius: 7px; padding: 6px 11px; min-height: 36px;
+    }
+    button:hover:enabled, select:hover { background: #30425a; }
+    button { cursor: pointer; }
+    button:disabled { opacity: .43; cursor: default; }
+    button[aria-pressed="true"], #latest { background: var(--team); border-color: var(--team); color: #0c3028; }
+    button[aria-pressed="true"]:hover, #latest:hover { background: #b3ffe9; }
+    .spacer { flex: 1; }
+    #map {
+      display: block; width: 100%; height: clamp(360px, 61vh, 760px); background: var(--board);
+      touch-action: none; cursor: grab;
+    }
+    #map:active { cursor: grabbing; }
+    #timeline { flex: 1 1 180px; min-width: 100px; accent-color: var(--team); }
+    #turn { font: 13px ui-monospace, monospace; min-width: 91px; }
+    .legend {
+      display: flex; flex-wrap: wrap; list-style: none; gap: 6px 17px;
+      margin: 0; padding: 9px 14px; color: var(--muted); font-size: 12px;
+    }
+    .swatch { display: inline-block; vertical-align: middle; width: 8px; height: 8px; margin-right: 5px; background: currentColor; }
+    .swatch.round { border-radius: 50%; }
+    .swatch.diamond { transform: rotate(45deg); }
+    aside { display: grid; gap: 16px; align-content: start; }
+    .summary { padding: 15px; }
+    .metrics { display: flex; gap: 26px; margin: 12px 0; }
+    .metrics div { display: grid; }
+    .metrics strong { font-size: 27px; line-height: 1.05; font-variant-numeric: tabular-nums; }
+    .metrics span, .hint, .details { color: var(--muted); font-size: 12px; }
+    #mice, #events { list-style: none; margin: 0; padding: 0; }
+    .mouse {
+      display: grid; grid-template-columns: 30px 1fr auto; align-items: center; gap: 9px;
+      border-top: 1px solid var(--border); padding: 10px 0;
+    }
+    .mouse:last-child { padding-bottom: 0; }
+    .mouse button { min-height: 28px; padding: 0; color: var(--team); font-weight: 600; }
+    .mouse button[aria-pressed="true"] { color: #0c3028; }
+    .mouse strong { display: block; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .mouse .details { display: block; }
+    #events li { padding: 7px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+    #outcome { margin: 8px 0; font-size: 13px; }
+    #status { margin-top: 9px; }
+    .empty { color: var(--muted); font-size: 13px; }
+    @media (max-width: 830px) {
+      main { padding-top: 16px; }
+      .layout { grid-template-columns: 1fr; }
+      aside { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+      #map { height: clamp(320px, 51vh, 560px); }
+    }
+  </style>
+  <script defer src="/viewer.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>DatsEscape · Карта отряда</h1>
+    <p id="source"></p>
+  </header>
+  <div class="layout">
+    <section class="surface" aria-label="Запись арены">
+      <div class="tools">
+        <label for="view" class="hint">Область</label>
+        <select id="view">
+          <option value="squad">Вокруг отряда</option>
+          <option value="map">Разведанная карта</option>
+        </select>
+        <button id="zoom-out" type="button" aria-label="Уменьшить масштаб">−</button>
+        <button id="zoom-in" type="button" aria-label="Увеличить масштаб">+</button>
+        <button id="fit" type="button">Сбросить вид</button>
+        <span class="spacer"></span>
+        <label class="hint"><input id="routes" type="checkbox" checked> Маршруты</label>
+      </div>
+      <canvas id="map" aria-label="Карта разведанных клеток с позициями мышей и маршрутом выбранного хода"></canvas>
+      <ul class="legend" aria-label="Обозначения">
+        <li><span class="swatch round" style="color: var(--team)"></span>Свои</li>
+        <li><span class="swatch diamond" style="color: var(--enemy)"></span>Противники</li>
+        <li><span class="swatch diamond" style="color: var(--coin)"></span>Монеты</li>
+        <li><span class="swatch" style="color: var(--cheese)"></span>Сыр</li>
+        <li><span class="swatch" style="color: var(--bag)"></span>Мешки</li>
+        <li><span class="swatch round" style="color: #fb986b"></span>Ловушки</li>
+      </ul>
+      <div class="timeline">
+        <button id="prev" type="button" aria-label="Предыдущий ход">‹</button>
+        <button id="play" type="button">Воспроизвести</button>
+        <button id="next" type="button" aria-label="Следующий ход">›</button>
+        <input id="timeline" type="range" min="0" max="0" value="0" aria-label="Ход в записи">
+        <output id="turn" for="timeline">Ход —</output>
+        <button id="latest" type="button" aria-pressed="true">К последнему</button>
+      </div>
+    </section>
+    <aside aria-label="Сведения о выбранном ходу">
+      <section class="surface summary">
+        <h2>Отряд</h2>
+        <div class="metrics">
+          <div><strong id="alive">—</strong><span>мышей</span></div>
+          <div><strong id="coins">—</strong><span>монет с собой</span></div>
+        </div>
+        <ol id="mice"></ol>
+      </section>
+      <section class="surface summary">
+        <h2>Команды и события</h2>
+        <p id="outcome" class="hint"></p>
+        <ul id="events" class="details"></ul>
+      </section>
+    </aside>
+  </div>
+  <p id="status" class="hint" role="status">Ожидание ходов в записи…</p>
+</main>
+</body>
+</html>
