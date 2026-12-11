@@ -1,0 +1,250 @@
+"""Regressions for timing, coordinated endpoints, cargo, and observed hazards."""
+from __future__ import annotations
+
+from contextlib import redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from dats_bot.client import ApiError, GameClient, RateLimiter, TurnDeadline
+from dats_bot.config import load_config
+from dats_bot.main import RoundState, main, replay, run
+from dats_bot.mapping import MapKnowledge
+from dats_bot.models import Arena
+from dats_bot.strategy import decide, should_recall
+from dats_bot.tactics import ball_sweep
+from dats_bot.validate import validate_move
+
+
+def arena_at(turn=10, **changes) -> Arena:
+    data = {
+        "roundId": "round-a", "turnNo": turn, "nextTurnIn": 1.15,
+        "mice": [{"id": "m", "position": [0, 0], "facing": "right", "speed": 5}],
+        "walls": [[x, y] for x in range(-1, 21) for y in (-1, 1)],
+        "cells": [[x, 0] for x in range(21)],
+    }
+    data.update(changes)
+    return Arena.from_json(data)
+
+
+def knowledge_of(arena: Arena) -> MapKnowledge:
+    knowledge = MapKnowledge()
+    knowledge.update(arena)
+    return knowledge
+
+
+class TestStartup(unittest.TestCase):
+    def test_rejects_copied_token_template(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "token.txt").write_text("скопируйте шаблон и вставьте токен", encoding="utf-8-sig")
+            with patch("dats_bot.config.PROJECT_DIR", path), patch.dict(os.environ, {"DATS_TOKEN": ""}):
+                with self.assertRaisesRegex(ValueError, r"token\.txt содержит текст шаблона"):
+                    load_config()
+
+    def test_invalid_environment_token_reports_its_source(self):
+        value = "пример"
+        with patch.dict(os.environ, {"DATS_TOKEN": value}):
+            with self.assertRaises(ValueError) as raised:
+                load_config()
+        self.assertIn("DATS_TOKEN", str(raised.exception))
+        self.assertNotIn(value, str(raised.exception))
+
+    def test_reads_real_token_from_utf8_bom_file(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "token.txt").write_text("fixture-team-token\n", encoding="utf-8-sig")
+            with patch("dats_bot.config.PROJECT_DIR", path), patch.dict(os.environ, {"DATS_TOKEN": ""}):
+                self.assertEqual(load_config().token, "fixture-team-token")
+
+    def test_record_without_path_opens_training_log(self):
+        with (
+            patch("dats_bot.main.make_client") as make_client,
+            patch("dats_bot.main.run") as play,
+            patch.object(Path, "open") as open_file,
+            redirect_stdout(StringIO()),
+        ):
+            main(["run", "--record", "--max-turns", "5"])
+        open_file.assert_called_once_with("a", encoding="utf-8")
+        play.assert_called_once_with(
+            make_client.return_value, 0.45, open_file.return_value.__enter__.return_value, 5, None,
+        )
+
+
+class TestSquad(unittest.TestCase):
+    def test_full_mouse_banks_even_if_there_are_nearby_coins(self):
+        arena = arena_at(
+            exitPosition=[9, 0], coins=[[2, 0], [3, 0]],
+            mice=[{"id": "m", "position": [0, 0], "pocket": {"coins": 5}}],
+        )
+        command, = decide(arena, knowledge_of(arena))
+        self.assertEqual(command["path"][-1], (5, 0))
+
+    def test_last_turn_with_cargo_ends_at_exit(self):
+        arena = arena_at(
+            exitPosition=[4, 0], turnsLeft=1, coins=[[1, 0]] * 5,
+            mice=[{"id": "m", "position": [0, 0], "pocket": {"coins": 1}}],
+        )
+        command, = decide(arena, knowledge_of(arena))
+        self.assertEqual(command["path"][-1], (4, 0))
+
+    def test_competing_mice_have_distinct_endpoints(self):
+        arena = arena_at(
+            mice=[{"id": str(i), "position": [i, 0]} for i in range(5)],
+            coins=[[5, 0]] * 5,
+        )
+        commands = decide(arena, knowledge_of(arena))
+        paths = {command["id"]: command["path"] for command in commands}
+        endpoints = [paths[mouse.id][-1] if mouse.id in paths else mouse.position for mouse in arena.mice]
+        self.assertEqual(len(endpoints), len(set(endpoints)))
+        self.assertEqual(endpoints.count((5, 0)), 1)
+
+    def test_ball_predicts_six_steps_and_bounce(self):
+        arena = arena_at(traps=[{"position": [8, 0], "direction": "left"}], walls=[[6, 0]])
+        swept = ball_sweep(arena, knowledge_of(arena))
+        self.assertEqual(swept, {(x, 0) for x in range(7, 13)})
+
+    def test_healthy_loaded_mouse_detours_around_ball_sweep(self):
+        arena = arena_at(
+            cells=[[x, y] for x in range(12) for y in range(3)],
+            walls=[], exitPosition=[5, 0],
+            traps=[{"position": [9, 0], "direction": "right"}],
+            mice=[{"id": "m", "position": [6, 1], "pocket": {"coins": 5}}],
+        )
+        self.assertEqual(decide(arena, knowledge_of(arena))[0]["path"][-1], (5, 0))
+        arena.traps[0]["direction"] = "left"
+        knowledge = knowledge_of(arena)
+        swept = ball_sweep(arena, knowledge)
+        self.assertIn((5, 0), swept)
+        self.assertTrue(all(not (set(cmd.get("path", ())) & swept) for cmd in decide(arena, knowledge)))
+
+    def test_remember_trap_until_reactivation(self):
+        arena = arena_at(34, trapEvents=[{"type": "hatch", "position": [3, 0]}])
+        knowledge = knowledge_of(arena)
+        self.assertEqual(knowledge.trap_ready[(3, 0)], 39)
+        later = arena_at(
+            39, coins=[[3, 0]] * 5, mice=[{"id": "m", "position": [0, 0], "hp": 45}],
+        )
+        knowledge.update(later)
+        self.assertNotEqual(decide(later, knowledge)[0]["path"][-1], (3, 0))
+
+    def test_loot_persists_out_of_sight_but_removed_when_seen_empty(self):
+        knowledge = knowledge_of(arena_at(10, coins=[[3, 0]]))
+        knowledge.update(arena_at(11, cells=[[0, 0]]))
+        self.assertIn((3, 0), knowledge.loot)
+        knowledge.update(arena_at(12))
+        self.assertNotIn((3, 0), knowledge.loot)
+
+    def test_recall_requires_weak_unloaded_expedition(self):
+        arena = arena_at(80, turnsLeft=120, mice=[{"id": "m", "position": [0, 0], "hp": 30}])
+        knowledge = knowledge_of(arena)
+        knowledge.spawn_turn = 5
+        self.assertTrue(should_recall(arena, knowledge))
+        arena.mice[0].coins = 1
+        self.assertFalse(should_recall(arena, knowledge))
+        arena.mice[0].coins = 0
+        arena.turns_left = 4
+        self.assertFalse(should_recall(arena, knowledge))
+
+    def test_distant_spawn_samples_identify_centre(self):
+        knowledge = MapKnowledge()
+        for point in [(80, 10), (40, 50), (0, 10), (40, -30)]:
+            knowledge.observe_spawn(point)
+        self.assertEqual(knowledge.inferred_center, (40, 10))
+
+
+class TestDash(unittest.TestCase):
+    def test_distance_excludes_target_with_boots_and_boost(self):
+        arena = arena_at(
+            enemy=[{"id": "e", "position": [14, 0], "seenBy": ["m"], "facing": "right"}],
+            mice=[{"id": "m", "position": [0, 0], "facing": "right", "speed": 7,
+                   "pocket": {"cheese": 1}}],
+        )
+        command = {"id": "m", "target": "e", "boost": True, "path": [[x, 0] for x in range(1, 15)]}
+        self.assertEqual(validate_move(arena, "m", command), [])
+        self.assertTrue(validate_move(arena, "m", {**command, "boost": False}))
+        arena.enemies[0].seen_by = []
+        self.assertTrue(validate_move(arena, "m", command))
+
+    def test_attacks_a_vulnerable_enemy_then_respects_cooldown(self):
+        arena = arena_at(
+            enemy=[{"id": "e", "position": [3, 0], "seenBy": ["m"],
+                    "facing": "right", "hp": 25, "dashCooldown": 2}],
+        )
+        state = RoundState(arena)
+        state.observe(arena)
+        move, = decide(arena, state.knowledge)
+        self.assertEqual(move["target"], "e")
+        self.assertEqual(move["path"][-1], (3, 0))
+        state.accept({"mice": [move]})
+        next_arena = Arena.from_json({**arena.raw, "turnNo": 11})
+        state.observe(next_arena)
+        self.assertTrue(all("target" not in move for move in decide(next_arena, state.knowledge)))
+
+
+class TestTurns(unittest.TestCase):
+    def test_ignores_path_feedback_if_intermediate_turn_was_missed(self):
+        first = arena_at()
+        state = RoundState(first)
+        state.observe(first)
+        state.accept({"mice": [{"id": "m", "path": [(1, 0)]}]})
+        state.observe(arena_at(12, moves=[{"mouseId": "m", "steps": 0, "reason": "wall"}]))
+        self.assertNotIn((1, 0), state.knowledge.walls)
+
+    def test_recognizes_reported_evacuation(self):
+        first = arena_at()
+        state = RoundState(first)
+        state.observe(first)
+        state.accept({"mice": [{"id": "m", "path": [(1, 0)]}]})
+        state.observe(arena_at(11, mice=[], moves=[{
+            "mouseId": "m", "steps": 1, "reason": "evacuated", "position": [1, 0],
+        }]))
+        self.assertEqual(state.knowledge.exit_position, (1, 0))
+
+    def test_never_posts_twice_and_replay_reads_accepted_moves(self):
+        first = arena_at(coins=[[3, 0]])
+        second = arena_at(11, coins=[[3, 0]])
+
+        class FakeClient:
+            base_url = "http://local-fixture"
+            snapshots = iter([first.raw, first.raw, second.raw])
+            posted = []
+
+            def rounds(self):
+                return {}
+
+            def arena(self):
+                return next(self.snapshots)
+
+            def move(self, payload, deadline):
+                self.posted.append(payload["turnNo"])
+
+        fake = FakeClient()
+        stream = StringIO()
+        output = StringIO()
+        with patch("dats_bot.main._wait_until"), redirect_stdout(output):
+            run(fake, recording=stream, max_turns=2)
+            stream.seek(0)
+            replay(stream, 0.45)
+        self.assertEqual(fake.posted, [10, 11])
+        self.assertIn("запись · принято · 2", output.getvalue())
+
+    def test_limiter_checks_reservation_before_sleep(self):
+        limiter = RateLimiter(3)
+        with patch("dats_bot.client.time.monotonic", return_value=10.0):
+            limiter.wait()
+            with self.assertRaises(TurnDeadline):
+                limiter.wait(10.3)
+
+    def test_api_checks_application_level_move_error(self):
+        client = GameClient("https://example.test", "dummy")
+        with patch.object(client, "_request", return_value={"code": 2, "errors": ["bad path"]}):
+            with self.assertRaises(ApiError):
+                client.move({})
+
+
+if __name__ == "__main__":
+    unittest.main()
