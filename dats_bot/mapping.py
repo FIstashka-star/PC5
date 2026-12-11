@@ -27,6 +27,7 @@ class MapKnowledge:
         self.spawn_position: Point | None = None
         self.spawn_turn: int | None = None
         self.inferred_center: Point | None = None
+        self.board_center: Point | None = None
         self._exit_field: dict[Point, int] = {}
         self._exit_field_key: tuple[Point, int] | None = None
         self._mouse_ids: set[str] = set()
@@ -42,12 +43,19 @@ class MapKnowledge:
             self.spawn_samples.append(point)
             self.inferred_center = _fit_circle(self.spawn_samples)
 
+    @property
+    def center_hint(self) -> Point | None:
+        return self.board_center or self.inferred_center
+
     def update(self, arena: Arena) -> None:
         self.walls |= arena.walls
         self.cells |= arena.cells
         self.cells.difference_update(arena.walls, arena.cells & self.walls)
         if arena.exit_position is not None:
             self.exit_position = arena.exit_position
+        if arena.size is not None and min(arena.size) > 1:
+            width, height = arena.size
+            self.board_center = (width // 2, height // 2)
         if self._last_turn == arena.turn_no:
             return
         self._last_turn = arena.turn_no

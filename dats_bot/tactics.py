@@ -9,6 +9,8 @@ def ball_sweep(arena: Arena, kmap: MapKnowledge) -> set[Point]:
     """Mark cells a visible ball can cross before movement resolution."""
     sweep: set[Point] = set()
     for trap in arena.traps:
+        if isinstance(trap, dict) and trap.get("active") is False:
+            continue
         origin = position_of(trap)
         if origin is None:
             continue

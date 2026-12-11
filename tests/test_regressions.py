@@ -75,6 +75,16 @@ class TestStartup(unittest.TestCase):
 
 
 class TestSquad(unittest.TestCase):
+    def test_map_size_guides_exploration_without_claiming_exact_exit(self):
+        arena = arena_at(
+            size=[41, 5], mice=[{"id": "m", "position": [10, 0], "pocket": {"coins": 2}}],
+        )
+        knowledge = knowledge_of(arena)
+        self.assertEqual(knowledge.center_hint, (20, 2))
+        self.assertIsNone(knowledge.exit_position)
+        command, = decide(arena, knowledge)
+        self.assertGreater(command["path"][-1][0], 10)
+
     def test_full_mouse_banks_even_if_there_are_nearby_coins(self):
         arena = arena_at(
             exitPosition=[9, 0], coins=[[2, 0], [3, 0]],
@@ -106,6 +116,12 @@ class TestSquad(unittest.TestCase):
         arena = arena_at(traps=[{"position": [8, 0], "direction": "left"}], walls=[[6, 0]])
         swept = ball_sweep(arena, knowledge_of(arena))
         self.assertEqual(swept, {(x, 0) for x in range(7, 13)})
+
+    def test_inactive_ball_has_no_sweep(self):
+        arena = arena_at(traps=[{
+            "position": [8, 0], "type": "ball", "facing": "left", "active": False,
+        }])
+        self.assertEqual(ball_sweep(arena, knowledge_of(arena)), set())
 
     def test_healthy_loaded_mouse_detours_around_ball_sweep(self):
         arena = arena_at(
@@ -157,6 +173,18 @@ class TestSquad(unittest.TestCase):
 
 
 class TestDash(unittest.TestCase):
+    def test_live_spawn_immunity_prevents_targeting(self):
+        arena = arena_at(
+            enemy=[{
+                "id": "e", "position": [3, 0], "seenBy": ["m"], "facing": "right",
+                "hp": 25, "immunityTurns": 4,
+            }],
+            mice=[{"id": "m", "position": [0, 0], "facing": "right", "immunityTurns": 2}],
+        )
+        self.assertEqual(arena.mice[0].immune, 2)
+        self.assertEqual(arena.enemies[0].immune, 4)
+        self.assertTrue(all("target" not in move for move in decide(arena, knowledge_of(arena))))
+
     def test_distance_excludes_target_with_boots_and_boost(self):
         arena = arena_at(
             enemy=[{"id": "e", "position": [14, 0], "seenBy": ["m"], "facing": "right"}],

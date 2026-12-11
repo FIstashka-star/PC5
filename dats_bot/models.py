@@ -130,6 +130,7 @@ class Arena:
     trap_events: list[dict]
     moves: list[dict]
     raw: dict
+    size: Point | None = None
     exit_position: Point | None = None
     turns_left: int | None = None
     score: int | None = None
@@ -151,7 +152,7 @@ class Arena:
                     equipment=item.get("equipment") or {},
                     max_hp=int(item.get("maxHp") or 100),
                     dash_cooldown=_timer(item, "dashCooldown", "attackCooldown"),
-                    immune=_timer(item, "spawnImmunity", "invulnerableTurns") or 0,
+                    immune=_timer(item, "immunityTurns", "spawnImmunity", "invulnerableTurns") or 0,
                 )
             )
         enemies = [
@@ -166,7 +167,7 @@ class Arena:
                 equipment=item.get("equipment") or {},
                 speed=int(item.get("speed", 5)),
                 dash_cooldown=_timer(item, "dashCooldown", "attackCooldown"),
-                immune=_timer(item, "spawnImmunity", "invulnerableTurns") or 0,
+                immune=_timer(item, "immunityTurns", "spawnImmunity", "invulnerableTurns") or 0,
             )
             for item in data.get("enemy") or []
         ]
@@ -191,6 +192,7 @@ class Arena:
             trap_events=data.get("trapEvents") or [],
             moves=data.get("moves") or [],
             raw=data,
+            size=position_of(data.get("size")),
             exit_position=position_of(data.get("exitPosition")) or position_of(data.get("exit")),
             turns_left=_timer(data, "turnsLeft", "remainingTurns"),
             score=_timer(data, "score"),

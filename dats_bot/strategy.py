@@ -94,7 +94,7 @@ def _movement_options(
     bank_now = arena.turns_left is not None and exit_turns is not None and (
         exit_turns + 3 >= arena.turns_left and mouse.coins > 0
     )
-    center = kmap.inferred_center
+    center = kmap.center_hint
     spawn = kmap.spawn_position
     spawning = spawn is not None and kmap.spawn_turn is not None and arena.turn_no - kmap.spawn_turn < 11
     # Each entry carries the prefix that can be sent this turn.
@@ -133,6 +133,9 @@ def _movement_options(
                     base -= max(0, 3.2 - (arena.turn_no - recent[end]) * 0.24)
                 if spawning:
                     base += min(2.0, (distance(end, spawn) - distance(start, spawn)) * 0.28)
+                if center is not None and exit_length is None:
+                    inward = distance(start, center) - distance(end, center)
+                    base += inward * (0.25 if mouse.coins else 0.12)
                 _put(best, Option(end, base, {"id": mouse.id, "path": list(route)}))
                 if exit_length is not None and end in exit_distances and not immediate_hazard:
                     progress = exit_length - exit_distances[end]
