@@ -44,13 +44,25 @@ def _checked_moves(arena: Arena, moves: list[dict]) -> list[dict]:
     return checked
 
 
-def _learn_from_results(arena: Arena, kmap: MapKnowledge, last_paths: dict[str, list]) -> None:
+def _learn_from_results(
+    arena: Arena, kmap: MapKnowledge, last_paths: dict[str, list],
+    origins: dict[str, Point] | None = None,
+) -> None:
     for result in arena.moves:
-        path = last_paths.get(result.get("mouseId"))
+        mouse_id = result.get("mouseId")
+        path = last_paths.get(mouse_id)
         steps = result.get("steps")
         reason = result.get("reason")
         if reason == "invalid":
-            log(f"сервер пометил команду {str(result.get('mouseId'))[:8]} как invalid")
+            log(f"сервер пометил команду {str(mouse_id)[:8]} как invalid")
+        if reason in {"trap", "teleport"}:
+            if type(steps) is int and path and 0 < steps <= len(path):
+                trap = tuple(path[steps - 1])
+            else:
+                trap = origins.get(mouse_id) if steps == 0 and origins else None
+            # Teleport results report the landing cell, not the triggering cell.
+            if trap is not None and (reason == "teleport" or trap == position_of(result.get("position"))):
+                kmap.trap_ready[trap] = arena.turn_no + 5
         if not path or type(steps) is not int or not 0 <= steps < len(path):
             continue
         requested = result.get("requested")
@@ -83,7 +95,8 @@ class RoundState:
                 for command in self.accepted.get("mice", [])
                 if "path" in command and "target" not in command
             }
-            _learn_from_results(arena, self.knowledge, paths)
+            origins = {mouse.id: mouse.position for mouse in previous.mice}
+            _learn_from_results(arena, self.knowledge, paths, origins)
             self._learn_exit(arena, previous, paths)
         self.arena = arena
         self.accepted = None

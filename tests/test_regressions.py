@@ -277,6 +277,18 @@ class TestTurns(unittest.TestCase):
         state.observe(arena_at(12, moves=[{"mouseId": "m", "steps": 0, "reason": "wall"}]))
         self.assertNotIn((1, 0), state.knowledge.walls)
 
+    def test_learns_trap_at_completed_endpoint_and_teleport_at_entrance(self):
+        first = arena_at()
+        state = RoundState(first)
+        state.observe(first)
+        state.accept({"mice": [{"id": "m", "path": [(1, 0), (2, 0)]},
+                               {"id": "m2", "path": [(5, 0), (6, 0)]}]})
+        state.observe(arena_at(11, moves=[
+            {"mouseId": "m", "steps": 2, "reason": "trap", "position": [2, 0]},
+            {"mouseId": "m2", "steps": 1, "reason": "teleport", "position": [7, 0]},
+        ]))
+        self.assertEqual(state.knowledge.trap_ready, {(2, 0): 16, (5, 0): 16})
+
     def test_recognizes_reported_evacuation(self):
         first = arena_at()
         state = RoundState(first)
