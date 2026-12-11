@@ -16,7 +16,8 @@ from dats_bot.guides import active_guides, update_order
 from dats_bot.main import RoundState, main, replay, restore_round, run
 from dats_bot.mapping import MapKnowledge
 from dats_bot.models import Arena
-from dats_bot.strategy import decide, should_recall
+from dats_bot.scoreboard import round_points
+from dats_bot.strategy import _route_risk, _trap_damage, decide, should_recall
 from dats_bot.tactics import ball_sweep
 from dats_bot.validate import validate_move
 from dats_bot.visualize import read_frames
@@ -78,6 +79,25 @@ class TestStartup(unittest.TestCase):
 
 
 class TestSquad(unittest.TestCase):
+    def test_combat_and_hatch_can_be_lethal_together(self):
+        arena = arena_at()
+        mouse = arena.mice[0]
+        knowledge = knowledge_of(arena)
+        path = ((1, 0),)
+        self.assertLess(_route_risk(mouse, path, arena, knowledge, set(), {(1, 0)}), 40)
+        self.assertGreaterEqual(
+            _route_risk(mouse, path, arena, knowledge, set(), {(1, 0)}, incoming=50), 40,
+        )
+
+    def test_teleport_does_not_consume_cap_before_ball(self):
+        arena = arena_at(mice=[{"id": "m", "position": [0, 0], "equipment": {"cap": 1}}])
+        mouse = arena.mice[0]
+        knowledge = knowledge_of(arena)
+        knowledge.observe_trap((0, 0), 2, teleport=True)
+        self.assertEqual(_trap_damage(mouse, (), knowledge, {(0, 0)}, {(0, 0)}), (0, 0))
+        knowledge.teleports.clear()
+        self.assertEqual(_trap_damage(mouse, (), knowledge, {(0, 0)}, {(0, 0)}), (0, 75))
+
     def test_manual_waypoint_navigates_around_wall(self):
         arena = arena_at(
             cells=[[x, y] for x in range(10) for y in range(3)],
@@ -290,12 +310,15 @@ class TestTurns(unittest.TestCase):
         state = RoundState(first)
         state.observe(first)
         state.accept({"mice": [{"id": "m", "path": [(1, 0), (2, 0)]},
-                               {"id": "m2", "path": [(5, 0), (6, 0)]}]})
+                               {"id": "m2", "path": [(5, 0), (6, 0)]},
+                               {"id": "m3", "path": [(8, 0)]}]})
         state.observe(arena_at(11, moves=[
-            {"mouseId": "m", "steps": 2, "reason": "trap", "position": [2, 0]},
+            {"mouseId": "m", "steps": 2, "reason": "trap", "position": [2, 0], "alive": True},
             {"mouseId": "m2", "steps": 1, "reason": "teleport", "position": [7, 0]},
+            {"mouseId": "m3", "steps": 1, "reason": "trap", "position": [8, 0], "alive": False},
         ]))
         self.assertEqual(state.knowledge.trap_ready, {(2, 0): 16, (5, 0): 16})
+        self.assertEqual(state.knowledge.teleports, {(5, 0)})
 
     def test_recognizes_reported_evacuation(self):
         first = arena_at()
@@ -360,6 +383,19 @@ class TestTurns(unittest.TestCase):
 
 
 class TestVisualization(unittest.TestCase):
+    def test_score_uses_game_points_and_selects_the_round_from_recording_time(self):
+        newer = {"realm": "test-8", "players": [
+            {"player": "Mouse Team", "score": 150, "counters": {"points": 113, "coinsEvacuated": 0}},
+        ]}
+        earlier = {"realm": "test-7", "players": [
+            {"player": "Mouse Team", "score": 114, "counters": {"points": 120, "coinsEvacuated": 7}},
+        ]}
+        realms = [(100, earlier), (1450, newer)]
+        self.assertEqual(round_points(realms, 800, " mouse team ")["points"], 120)
+        self.assertEqual(round_points(realms, 2000, "Mouse Team")["points"], 113)
+        self.assertEqual(round_points(realms, 2000, "Mouse Team")["coins"], 0)
+        self.assertIsNone(round_points(realms, 5000, "Mouse Team"))
+
     def test_reads_only_complete_rows_from_a_growing_record(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "game.jsonl"

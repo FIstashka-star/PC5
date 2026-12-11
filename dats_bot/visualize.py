@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
@@ -10,6 +11,7 @@ import webbrowser
 
 from .guides import guide_path, update_order
 from .models import position_of
+from .scoreboard import PublicScoreboard
 
 
 _ASSETS = Path(__file__).with_name("viewer")
@@ -40,6 +42,7 @@ def serve(record: Path, port: int = 8765, open_browser: bool = True, control: bo
     }
     origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     order_lock = Lock()
+    scoreboard = PublicScoreboard()
 
     class ViewerHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -47,7 +50,24 @@ def serve(record: Path, port: int = 8765, open_browser: bool = True, control: bo
                 self.send_error(400)
                 return
             target = urlsplit(self.path)
-            if target.path in assets:
+            if target.path == "/scoreboard":
+                query = parse_qs(target.query)
+                try:
+                    mode = query["mode"][0]
+                    team = query["team"][0].strip()
+                    when = float(query["when"][0])
+                    if mode not in {"test", "final"} or not 1 <= len(team) <= 128 or not isfinite(when):
+                        raise ValueError
+                except (KeyError, ValueError):
+                    self.send_error(400)
+                    return
+                try:
+                    score = scoreboard.score(mode, when, team)
+                except (OSError, KeyError, TypeError, ValueError):
+                    self.send_error(503)
+                    return
+                self.send_data(json.dumps(score).encode(), "application/json")
+            elif target.path in assets:
                 data, kind = assets[target.path]
                 self.send_data(data, kind)
             elif target.path == "/frames":

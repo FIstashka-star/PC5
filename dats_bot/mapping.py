@@ -18,6 +18,7 @@ class MapKnowledge:
         # Запрещённые переходы (из клетки в клетку): вход в спавн снаружи и т.п.
         self.forbidden_edges: set[tuple[Point, Point]] = set()
         self.trap_ready: dict[Point, int] = {}
+        self.teleports: set[Point] = set()
         self.visited: dict[Point, int] = {}
         self.recent: dict[str, dict[Point, int]] = {}
         self.loot: dict[Point, tuple[int, dict[str, int]]] = {}
@@ -42,6 +43,11 @@ class MapKnowledge:
         if all(distance(point, other) >= 38 for other in self.spawn_samples):
             self.spawn_samples.append(point)
             self.inferred_center = _fit_circle(self.spawn_samples)
+
+    def observe_trap(self, point: Point, turn: int, teleport: bool = False) -> None:
+        self.trap_ready[point] = turn + 5
+        if teleport:
+            self.teleports.add(point)
 
     @property
     def center_hint(self) -> Point | None:
@@ -90,7 +96,7 @@ class MapKnowledge:
             point = position_of(item)
             trap_type = str(item.get("type") or item.get("kind") or "").lower()
             if point is not None and trap_type not in {"ball", "rollingball", "rolling_ball"}:
-                self.trap_ready[point] = arena.turn_no + 5
+                self.observe_trap(point, arena.turn_no, teleport=trap_type == "teleport")
 
         visible_loot: dict[Point, dict[str, int]] = {}
         for kind, piles in (("coins", arena.coins), ("cheese", arena.cheese)):

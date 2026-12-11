@@ -55,14 +55,16 @@ def _learn_from_results(
         reason = result.get("reason")
         if reason == "invalid":
             log(f"сервер пометил команду {str(mouse_id)[:8]} как invalid")
-        if reason in {"trap", "teleport"}:
+        # A lethal trap result can be a hatch or a rolling ball. A surviving
+        # trap result identifies a hatch according to the move-result contract.
+        if reason == "teleport" or (reason == "trap" and result.get("alive") is True):
             if type(steps) is int and path and 0 < steps <= len(path):
                 trap = tuple(path[steps - 1])
             else:
                 trap = origins.get(mouse_id) if steps == 0 and origins else None
             # Teleport results report the landing cell, not the triggering cell.
             if trap is not None and (reason == "teleport" or trap == position_of(result.get("position"))):
-                kmap.trap_ready[trap] = arena.turn_no + 5
+                kmap.observe_trap(trap, arena.turn_no, teleport=reason == "teleport")
         if not path or type(steps) is not int or not 0 <= steps < len(path):
             continue
         requested = result.get("requested")

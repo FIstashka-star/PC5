@@ -38,7 +38,7 @@
     }
     .tools { min-height: 57px; border-bottom: 1px solid var(--border); }
     .timeline { border-top: 1px solid var(--border); }
-    button, select {
+    button, select, input[type="text"] {
       font: inherit; background: #222f42; color: var(--ink); border: 1px solid var(--border);
       border-radius: 7px; padding: 6px 11px; min-height: 36px;
     }
@@ -83,6 +83,11 @@
     #outcome { margin: 8px 0; font-size: 13px; }
     #status { margin-top: 9px; }
     .empty { color: var(--muted); font-size: 13px; }
+    .score-total { display: flex; align-items: baseline; gap: 12px; margin: 6px 0; }
+    #round-points { color: var(--team); font-size: 32px; font-variant-numeric: tabular-nums; }
+    #score-form { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 6px; }
+    #score-form input { width: 100%; }
+    #score-form button, #score-form select, #score-form input { font-size: 12px; }
     .guide-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
     .guide-actions button { padding: 4px 8px; font-size: 12px; }
     @media (max-width: 830px) {
@@ -133,6 +138,23 @@
       </div>
     </section>
     <aside aria-label="Сведения о выбранном ходу">
+      <section class="surface summary">
+        <h2>Очки раунда</h2>
+        <div class="score-total">
+          <strong id="round-points">—</strong>
+          <span id="score-source" class="hint">Ожидание записи</span>
+        </div>
+        <p id="score-delivered" class="details">Доставлено монет · —</p>
+        <form id="score-form">
+          <input id="score-team" type="text" maxlength="128" aria-label="Название команды в таблице" placeholder="Название команды в таблице">
+          <select id="score-mode" aria-label="Сервер таблицы">
+            <option value="test">Тест</option>
+            <option value="final">Финал</option>
+          </select>
+          <button type="submit">Сверить с таблицей</button>
+        </form>
+        <p id="score-status" class="hint" role="status"></p>
+      </section>
       <section class="surface summary">
         <h2>Отряд</h2>
         <div class="metrics">

@@ -60,7 +60,7 @@ def decide(
         if destination is not None and mouse.position != destination:
             inward = _navigation_option(
                 mouse, destination, goal is not None, arena, kmap, sweep, active_traps,
-                occupied, _survival_cost(mouse, incoming_damage(mouse, threats)),
+                occupied, incoming_damage(mouse, threats),
             )
             if inward is not None:
                 options.append(inward)
@@ -82,7 +82,7 @@ def decide(
 
 def _navigation_option(
     mouse: Mouse, destination: Point, manual: bool, arena: Arena, kmap: MapKnowledge,
-    sweep: set[Point], active_traps: set[Point], occupied: set[Point], hit_risk: float,
+    sweep: set[Point], active_traps: set[Point], occupied: set[Point], incoming: int,
 ) -> Option | None:
     if mouse.speed <= 0 or (not manual and destination in kmap.visited and destination != kmap.exit_position):
         return None
@@ -99,7 +99,7 @@ def _navigation_option(
         score -= 17
     frontier = path[-1] if not manual and kmap.unknown(path[-1]) else None
     return Option(
-        route[-1], score - _route_risk(mouse, route, arena, kmap, sweep, active_traps) - hit_risk,
+        route[-1], score - _route_risk(mouse, route, arena, kmap, sweep, active_traps, incoming),
         {"id": mouse.id, "path": list(route)}, claim=frontier,
     )
 
@@ -189,7 +189,7 @@ def _movement_options(
         return []
     best: dict[Point, Option] = {}
     recent = kmap.recent.get(mouse.id, {})
-    hit_risk = _survival_cost(mouse, incoming_damage(mouse, threats))
+    incoming = incoming_damage(mouse, threats)
     exit_length = exit_distances.get(start)
     exit_turns = ceil(exit_length / mouse.speed) if exit_length is not None else None
     bank_now = arena.turns_left is not None and exit_turns is not None and (
@@ -228,8 +228,8 @@ def _movement_options(
             if end in occupied:
                 continue
             if travelled <= mouse.speed:
-                risk = _route_risk(mouse, route, arena, kmap, sweep, active_traps)
-                base = 1.6 + 0.47 * travelled - risk - hit_risk
+                risk = _route_risk(mouse, route, arena, kmap, sweep, active_traps, incoming)
+                base = 1.6 + 0.47 * travelled - risk
                 if end in recent:
                     base -= max(0, 3.2 - (arena.turn_no - recent[end]) * 0.24)
                 if spawning:
@@ -242,7 +242,7 @@ def _movement_options(
                     progress = exit_length - exit_distances[end]
                     if progress > 0:
                         score = _exit_value(mouse, exit_turns, bank_now) + progress * 0.65
-                        _put(best, Option(end, score - risk - hit_risk, {"id": mouse.id, "path": list(route)}))
+                        _put(best, Option(end, score - risk, {"id": mouse.id, "path": list(route)}))
             if not known or travelled > mouse.speed:
                 if end not in best:
                     continue
@@ -251,8 +251,8 @@ def _movement_options(
                 mouse, step, known, turns, arena, kmap, center, exit_distances, bank_now
             )
             if merit:
-                risk = _route_risk(mouse, route, arena, kmap, sweep, active_traps)
-                score = merit / (1 + 0.25 * (turns - 1)) + len(route) * 0.34 - risk - hit_risk
+                risk = _route_risk(mouse, route, arena, kmap, sweep, active_traps, incoming)
+                score = merit / (1 + 0.25 * (turns - 1)) + len(route) * 0.34 - risk
                 if end in recent:
                     score -= max(0, 2.4 - (arena.turn_no - recent[end]) * 0.2)
                 _put(best, Option(end, score, {"id": mouse.id, "path": list(route)}, claim))
@@ -265,8 +265,8 @@ def _movement_options(
             while route and route[-1] in occupied:
                 route = route[:-1]
             if route:
-                risk = _route_risk(mouse, route, arena, kmap, sweep, active_traps)
-                score = 6.2 - min(1.7, len(path) * 0.013) - risk - hit_risk
+                risk = _route_risk(mouse, route, arena, kmap, sweep, active_traps, incoming)
+                score = 6.2 - min(1.7, len(path) * 0.013) - risk
                 _put(best, Option(route[-1], score, {"id": mouse.id, "path": list(route)}, path[-1]))
     return list(best.values())
 
@@ -338,21 +338,12 @@ def _survival_cost(mouse: Mouse, damage: int) -> float:
 
 def _route_risk(
     mouse: Mouse, path: tuple[Point, ...], arena: Arena, kmap: MapKnowledge,
-    sweep: set[Point], active_traps: set[Point],
+    sweep: set[Point], active_traps: set[Point], incoming: int = 0,
 ) -> float:
-    hits = []
-    if mouse.position in active_traps:
-        hits.append(ceil(mouse.max_hp * 0.5))
-    if any(point in active_traps for point in path):
-        hits.append(ceil(mouse.max_hp * 0.5))
-    if mouse.position in sweep or any(point in sweep for point in path):
-        hits.append(ceil(mouse.max_hp * 0.75))
-    if hits and mouse.equipment.get("cap"):
-        hits.pop(0)
-    damage = sum(hits)
-    score = _survival_cost(mouse, damage)
+    early, later = _trap_damage(mouse, path, kmap, sweep, active_traps)
+    score = _survival_cost(mouse, early + incoming + later)
     end = path[-1] if path else mouse.position
-    if end in active_traps:
+    if end in active_traps or (path and mouse.position in active_traps):
         score += 12
     elif kmap.trap_ready.get(end) == arena.turn_no + 1:
         score += 6
@@ -363,20 +354,37 @@ def _route_risk(
     return score
 
 
+def _trap_damage(
+    mouse: Mouse, path: tuple[Point, ...], kmap: MapKnowledge,
+    sweep: set[Point], active_traps: set[Point],
+) -> tuple[int, int]:
+    hatch = ceil(mouse.max_hp * 0.5)
+    early = hatch if mouse.position in active_traps and mouse.position not in kmap.teleports else 0
+    triggered = next((point for point in path if point in active_traps), None)
+    walked = hatch if triggered is not None and triggered not in kmap.teleports else 0
+    ball = ceil(mouse.max_hp * 0.75) if (
+        mouse.position in sweep or any(point in sweep for point in path)
+    ) else 0
+    if mouse.equipment.get("cap"):
+        if early:
+            early = 0
+        elif walked:
+            walked = 0
+        else:
+            ball = 0
+    return early, walked + ball
+
+
 def _tactical_options(
     mouse: Mouse, arena: Arena, kmap: MapKnowledge, sweep: set[Point],
     active_traps: set[Point], threats: list[Enemy], aggression: float,
 ) -> list[Option]:
     point = mouse.position
-    hazard = _route_risk(mouse, (), arena, kmap, sweep, active_traps)
     incoming = incoming_damage(mouse, threats)
-    options = [Option(point, -hazard - _survival_cost(mouse, incoming))]
+    stationary_risk = _route_risk(mouse, (), arena, kmap, sweep, active_traps, incoming)
+    options = [Option(point, -stationary_risk)]
     capped = bool(mouse.equipment.get("cap"))
-    early_damage = ceil(mouse.max_hp * 0.5) if point in active_traps and not capped else 0
-    ball_damage = (
-        ceil(mouse.max_hp * 0.75)
-        if point in sweep and (not capped or point in active_traps) else 0
-    )
+    early_damage, ball_damage = _trap_damage(mouse, (), kmap, sweep, active_traps)
     initial_hp = mouse.hp - early_damage
     if mouse.cheese and 0 < initial_hp < mouse.max_hp:
         later_damage = incoming + ball_damage
@@ -399,9 +407,10 @@ def _tactical_options(
         safest = min(FACINGS, key=lambda facing: incoming_damage(mouse, threats, facing))
         reduced = incoming_damage(mouse, threats, safest)
         if reduced < incoming:
-            savings = _survival_cost(mouse, incoming) - _survival_cost(mouse, reduced)
+            reduced_risk = _route_risk(mouse, (), arena, kmap, sweep, active_traps, reduced)
+            savings = stationary_risk - reduced_risk
             options.append(Option(
-                point, savings * 0.8 - hazard, {"id": mouse.id, "facing": safest},
+                point, savings * 0.8 - reduced_risk, {"id": mouse.id, "facing": safest},
             ))
     for enemy, path, boost in attack_paths(mouse, arena, kmap, sweep):
         end = path[-2] if len(path) > 1 else point
@@ -409,9 +418,8 @@ def _tactical_options(
         score = 1.0 + aggression * 3.0 - mouse.coins * 1.4 - (2.5 if boost else 0)
         if end != point:
             score += min(2.5, (len(path) - 1) * 0.3)
-        else:
-            score -= _survival_cost(mouse, incoming)
-        score -= _route_risk(mouse, tuple(path[:-1]), arena, kmap, sweep, active_traps)
+        stationary_hits = incoming if end == point else 0
+        score -= _route_risk(mouse, tuple(path[:-1]), arena, kmap, sweep, active_traps, stationary_hits)
         command = {"id": mouse.id, "path": path, "target": enemy.id}
         if boost:
             command["boost"] = True

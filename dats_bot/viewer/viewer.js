@@ -7,6 +7,7 @@ const timeline = byId("timeline");
 const frames = [];
 const terrain = new Map();
 const mouseNumbers = new Map();
+const roundTimes = new Map();
 const colors = getComputedStyle(document.documentElement);
 const readings = { frame: -1, roundStart: -1, mapIndex: -1, offset: 0 };
 const camera = { zoom: 1, x: 0, y: 0 };
@@ -23,6 +24,16 @@ let queued = false;
 let controlEnabled = false;
 let choosing = false;
 let guideMessage = "";
+let publicScore = null;
+let nextScoreRefresh = 0;
+let requestedScoreKey = null;
+const scoreTeam = byId("score-team");
+const scoreMode = byId("score-mode");
+try {
+  scoreTeam.value = localStorage.getItem("dats-score-team") || "";
+  const savedMode = localStorage.getItem("dats-score-mode");
+  if (savedMode === "test" || savedMode === "final") scoreMode.value = savedMode;
+} catch { /* The viewer also works when storage is disabled. */ }
 
 const position = (item) => Array.isArray(item) ? item : item?.position;
 const pointKey = (point) => point[0] + "," + point[1];
@@ -204,6 +215,7 @@ function display(index) {
   byId("next").disabled = readings.frame >= frames.length - 1;
   byId("play").disabled = frames.length < 2;
   byId("latest").setAttribute("aria-pressed", String(follow));
+  displayScore(frame);
   if (!frame) {
     for (const id of ["mice", "events", "source", "outcome"]) byId(id).replaceChildren();
     byId("turn").textContent = "Ход —";
@@ -255,6 +267,19 @@ function display(index) {
 
   const eventList = byId("events");
   eventList.replaceChildren();
+  const previous = frames[readings.frame - 1];
+  if (previous?.roundStart === frame.roundStart && previous.arena.turnNo + 1 === arena.turnNo) {
+    const hpBefore = new Map((previous.arena.mice || []).map((mouse) => [mouse.id, mouse.hp]));
+    for (const mouse of mice) {
+      if (!hpBefore.has(mouse.id)) continue;
+      const change = mouse.hp - hpBefore.get(mouse.id);
+      if (change) {
+        const sign = change > 0 ? "+" : "−";
+        const label = mouseNumbers.get(mouse.id);
+        eventList.append(element("li", "Мышь " + label + " · " + sign + Math.abs(change) + " HP"));
+      }
+    }
+  }
   for (const mouse of frame.evacuated || []) {
     const label = mouseNumbers.get(mouse.mouseId) || "—";
     eventList.append(element("li", "Мышь " + label + " · эвакуация · " + mouse.coins + " мон."));
@@ -271,6 +296,67 @@ function display(index) {
   updateGuide();
   scheduleDraw();
 }
+
+function scoreKey(frame) {
+  return frame?.roundStart + "|" + scoreMode.value + "|" + scoreTeam.value.trim().toLowerCase();
+}
+
+function displayScore(frame) {
+  const result = publicScore?.key === scoreKey(frame) ? publicScore.data : null;
+  const official = Number.isInteger(result?.points);
+  const arenaScore = Number.isInteger(frame?.arena.score);
+  byId("round-points").textContent = arenaScore ? frame.arena.score
+    : official ? result.points : frame?.bank?.points ?? "—";
+  byId("score-source").textContent = arenaScore ? "Счёт арены"
+    : official ? "Игровые очки · таблица" : frame ? "Очки за эвакуации в записи" : "Ожидание записи";
+  byId("score-delivered").textContent = "Доставлено монет · " + (result?.coins ?? frame?.bank?.coins ?? "—");
+  if (official) {
+    byId("score-status").textContent = result.team + " · " + result.round;
+  }
+}
+
+async function refreshScore(force = false) {
+  const frame = frames[readings.frame];
+  const team = scoreTeam.value.trim();
+  const key = scoreKey(frame);
+  if (!frame || !team || (!force && key === requestedScoreKey && Date.now() < nextScoreRefresh)) return;
+  const times = roundTimes.get(frame.roundStart);
+  if (!times) {
+    if (force) byId("score-status").textContent = "Для сверки раунда нужна запись с отметкой времени.";
+    return;
+  }
+  requestedScoreKey = key;
+  nextScoreRefresh = Date.now() + 60_000;
+  if (force || publicScore?.key !== key) byId("score-status").textContent = "Загружаем таблицу…";
+  const query = new URLSearchParams({
+    team, mode: scoreMode.value, when: String((times.first + times.last) / 2),
+  });
+  try {
+    const response = await fetch("/scoreboard?" + query, {cache: "no-store"});
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    if (key !== scoreKey(frames[readings.frame])) return;
+    publicScore = {key, data: result};
+    byId("score-status").textContent = !result ? "Раунд пока отсутствует в таблице."
+      : Number.isInteger(result.points) ? "" : "Проверь название команды для " + result.round + ".";
+  } catch {
+    if (key !== scoreKey(frames[readings.frame])) return;
+    byId("score-status").textContent = "Таблица сейчас недоступна.";
+    return;
+  }
+  displayScore(frames[readings.frame]);
+}
+
+byId("score-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  try {
+    localStorage.setItem("dats-score-team", scoreTeam.value.trim());
+    localStorage.setItem("dats-score-mode", scoreMode.value);
+  } catch { /* Storage is optional. */ }
+  publicScore = null;
+  displayScore(frames[readings.frame]);
+  void refreshScore(true);
+});
 
 function canGuide(frame) {
   return controlEnabled && follow && frame?.control &&
@@ -424,6 +510,10 @@ async function poll() {
     let updated = false;
     if (response.headers.get("X-Log-Reset") === "1") {
       frames.length = 0;
+      roundTimes.clear();
+      publicScore = null;
+      nextScoreRefresh = 0;
+      requestedScoreKey = null;
       readings.roundStart = -1;
       readings.mapIndex = -1;
       updated = true;
@@ -437,12 +527,25 @@ async function poll() {
       frame.roundStart =
         previous && previous.arena.roundId === frame.arena.roundId &&
         previous.arena.turnNo <= frame.arena.turnNo ? previous.roundStart : frames.length;
+      const sameRound = previous?.roundStart === frame.roundStart;
+      const base = sameRound ? previous.bank : {points: 0, coins: 0};
+      const exits = sameRound && previous.arena.turnNo === frame.arena.turnNo ? [] : frame.evacuated || [];
+      frame.bank = {
+        points: base.points + exits.reduce((total, mouse) => total + 1 + 15 * (mouse.coins || 0), 0),
+        coins: base.coins + exits.reduce((total, mouse) => total + (mouse.coins || 0), 0),
+      };
+      if (Number.isFinite(frame.recordedAt)) {
+        const times = roundTimes.get(frame.roundStart);
+        if (times) times.last = frame.recordedAt;
+        else roundTimes.set(frame.roundStart, {first: frame.recordedAt, last: frame.recordedAt});
+      }
       frames.push(frame);
       updated = true;
     }
     readings.offset = Number(response.headers.get("X-Log-Offset"));
     if (updated) display(follow ? frames.length - 1 : Math.max(0, readings.frame));
     else updateGuide();
+    void refreshScore();
     const status = frames.length ? "Ходов в записи · " + frames.length : "Ожидание ходов в записи…";
     if (byId("status").textContent !== status) byId("status").textContent = status;
   } catch {
